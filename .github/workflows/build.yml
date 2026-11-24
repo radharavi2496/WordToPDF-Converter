@@ -1,0 +1,89 @@
+name: Build Windows Installer
+
+# Runs on every push to main (and on demand from the Actions tab).
+# Each run builds WordToPDF_Setup.exe on a Windows machine and publishes it
+# as a new GitHub Release, so this link always gives the newest installer:
+#   https://github.com/<owner>/<repo>/releases/latest/download/WordToPDF_Setup.exe
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "README.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create releases
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller pywin32
+
+      - name: Build WordToPDF.exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name WordToPDF --icon app.ico --add-data "app.ico;."
+          --hidden-import win32timezone word_to_pdf_gui.py
+
+      - name: Find or install Inno Setup
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "Inno Setup (ISCC.exe) not found" }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = "1.0.${{ github.run_number }}"
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $env:ISCC "/DAppVersion=$version" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - name: Upload build files
+        uses: actions/upload-artifact@v4
+        with:
+          name: WordToPDF-Windows-${{ env.APP_VERSION }}
+          path: |
+            Output/WordToPDF_Setup.exe
+            dist/WordToPDF.exe
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: Word to PDF Converter v${{ env.APP_VERSION }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "true"
+          body: |
+            **Download and run `WordToPDF_Setup.exe`** to install. Python is not needed.
+
+            - `WordToPDF_Setup.exe`: installer (Start Menu, desktop icon, right-click "Send to", uninstaller)
+            - `WordToPDF.exe`: portable version, runs without installing
+
+            Needs Microsoft Word **or** the free LibreOffice on the laptop to do the conversion.
+          files: |
+            Output/WordToPDF_Setup.exe
+            dist/WordToPDF.exe
