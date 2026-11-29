@@ -34,3 +34,8 @@ always gives the latest version. You can also run it manually from the **Actions
 
 To build on your own PC instead, double-click `BUILD_INSTALLER.bat` (needs Python 3).
 To run straight from source: `RUN_WITHOUT_INSTALLING.bat` or `python word_to_pdf_gui.py`.
+
+## Also in this repo: PDF to Word Converter
+Need to go the other way? The **[PDF to Word Converter](pdf-to-word/README.md)** turns PDFs
+back into editable Word files, also in bulk, with its own one-click installer:
+**[Download PDFToWord_Setup.exe](https://github.com/radharavi2496/WordToPDF-Converter/releases/download/pdf-to-word/PDFToWord_Setup.exe)**
