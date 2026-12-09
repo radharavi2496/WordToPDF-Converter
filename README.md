@@ -41,6 +41,7 @@ back into editable Word files, also in bulk, with its own one-click installer:
 **[Download PDFToWord_Setup.exe](https://github.com/radharavi2496/WordToPDF-Converter/releases/download/pdf-to-word/PDFToWord_Setup.exe)**
 
 ## Also in this repo: Ground Remover (point clouds)
-The **[Ground Remover](ground-remover/README.md)** removes the ground from LAS / LAZ
-point clouds and saves the rest in the same format, ready for Agisoft Metashape.
+The **[Ground Remover](ground-remover/README.md)** classifies and/or removes the ground
+and noise in LAS / LAZ point clouds and saves the result in the same format, ready
+for Agisoft Metashape.
 **[Download GroundRemover.exe](https://github.com/radharavi2496/WordToPDF-Converter/releases/download/ground-remover/GroundRemover.exe)**

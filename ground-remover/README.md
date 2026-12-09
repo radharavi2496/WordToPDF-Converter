@@ -1,7 +1,7 @@
 # Ground Remover (point clouds)
 
-Removes the ground from a LAS / LAZ point cloud and keeps everything else
-(buildings, trees, vehicles, poles...). The result is saved in the same format
+Classifies the ground in a LAS / LAZ point cloud (ground = class 2), removes it,
+or both, and removes noise (isolated points and points below the ground). The result is saved in the same format
 as the input (LAS -> LAS, LAZ -> LAZ) with the same point format, coordinate
 system and attributes, so it opens directly in Agisoft Metashape and other
 LAS tools.
@@ -16,9 +16,16 @@ Windows may say "Windows protected your PC": click **More info -> Run anyway**.
 
 1. Start `GroundRemover.exe` (or drag a .las / .laz file onto it).
 2. Choose the input LAS / LAZ and the scan type (airborne, drone, terrestrial).
-3. Optionally tick: removed ground points, all points with ground = class 2
-   (for building a DTM in Agisoft), terrain grid (.asc), height above ground.
-4. Press **Remove ground**. The output is `<name>_noground.las` / `.laz`.
+3. Choose the result:
+   - **Classify + remove** (default): `<name>_classified` with every point
+     (ground = class 2, noise = class 7, ready for a DTM in Agisoft) and
+     `<name>_noground` with only the non-ground points.
+   - **Classify ground**: only the classified file.
+   - **Remove ground**: only the file without ground.
+4. **Remove noise** (on by default) also takes out isolated points such as birds,
+   air points and specks, plus points below the ground.
+5. Press the button. Optional extras: ground points only, terrain grid (.asc),
+   height above ground.
 
 ## Run from source
 
@@ -32,7 +39,8 @@ Progressive Morphological Filter (Zhang et al., 2003) on a grid of lowest
 points, a terrain model refined to the median of its ground points, then every
 point within `--ground-thresh` (default 0.2 m) of the terrain is ground.
 `python test_synthetic.py` checks it on a synthetic scene: 100 % of ground
-removed, 99.2 % of object points kept.
+removed, 99.2 % of object points kept, 100 % of noise found, no real points
+called noise.
 
 | Problem | Change |
 |---|---|

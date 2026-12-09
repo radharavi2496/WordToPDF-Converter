@@ -21,6 +21,8 @@ Examples
 --------
   python ground_remover.py scan.laz
   python ground_remover.py scan.las -o objects.las --ground-out ground.las
+  python ground_remover.py scan.laz --classify          (keep all, ground = class 2)
+  python ground_remover.py scan.laz --classify --denoise   (+ noise = class 7)
   python ground_remover.py drone.ply --preset drone --hag
   python ground_remover.py street.pcd --preset terrestrial --classified-out all.pcd
 """
@@ -363,6 +365,32 @@ def write_ascii_grid(path, dtm, x0, y0, cell):
 # --------------------------------------------------------------------------
 # Ground classification (raster Progressive Morphological Filter)
 # --------------------------------------------------------------------------
+def find_noise(xyz, k=8, std_ratio=2.5, verbose=True):
+    """Statistical outlier removal: a point whose mean distance to its k nearest
+    neighbours is far above the cloud's average (mean + std_ratio * std) is
+    isolated noise - birds, air points, stray returns, specks."""
+    from scipy.spatial import cKDTree
+    if len(xyz) <= k:
+        return np.zeros(len(xyz), bool)
+    tree = cKDTree(xyz)
+    try:
+        d, _ = tree.query(xyz, k=k + 1, workers=-1)
+    except TypeError:  # older scipy
+        d, _ = tree.query(xyz, k=k + 1, n_jobs=-1)
+    md = d[:, 1:].mean(axis=1)
+    noise = md > md.mean() + std_ratio * md.std()
+    if verbose:
+        print(f"  noise filter (k={k}, std={std_ratio}): {int(noise.sum()):,} isolated points")
+    return noise
+
+
+def height_above(dtm, x0, y0, cell, xyz):
+    """Height of points above a terrain grid (bilinear on cell centres)."""
+    r = (xyz[:, 1] - y0) / cell - 0.5
+    c = (xyz[:, 0] - x0) / cell - 0.5
+    return xyz[:, 2] - ndimage.map_coordinates(dtm, [r, c], order=1, mode="nearest")
+
+
 def _fill_nearest(a, valid):
     if valid.all():
         return a.copy()
@@ -493,7 +521,15 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Examples" + __doc__.split("Examples", 1)[1])
     p.add_argument("input", help="input cloud (.las .laz .ply .pcd .txt .xyz .csv .pts)")
-    p.add_argument("-o", "--output", help="non-ground output (default: <input>_noground.<ext>)")
+    p.add_argument("-o", "--output",
+                   help="main output (default: <input>_noground.<ext>, or "
+                        "<input>_classified.<ext> with --classify)")
+    p.add_argument("--classify", action="store_true",
+                   help="keep ALL points and write the classification into the main "
+                        "output (2 = ground, 7 = low noise, others kept / 1) instead "
+                        "of removing the ground")
+    p.add_argument("--noground-out",
+                   help="with --classify: also save only the non-ground points here")
     p.add_argument("--ground-out", help="also save the removed ground points here")
     p.add_argument("--classified-out",
                    help="save ALL points with a classification field "
@@ -516,8 +552,16 @@ def main(argv=None):
                    help="cap on the height threshold for large windows")
     p.add_argument("--low-noise", type=float, default=0.5,
                    help="points further than this BELOW the terrain are low noise")
-    p.add_argument("--keep-low-noise", action="store_true",
-                   help="keep low-noise points in the output (removed by default)")
+    p.add_argument("--denoise", action="store_true",
+                   help="also find isolated noise points (birds, air points, specks) "
+                        "before classifying; they are removed / marked class 7")
+    p.add_argument("--noise-k", type=int, default=8,
+                   help="neighbours used by the noise filter")
+    p.add_argument("--noise-std", type=float, default=2.5,
+                   help="noise filter strictness: lower removes more")
+    p.add_argument("--keep-low-noise", "--keep-noise", dest="keep_low_noise",
+                   action="store_true",
+                   help="keep noise points in the non-ground output (removed by default)")
     p.add_argument("--hag", action="store_true",
                    help="add a HeightAboveGround attribute to the outputs")
     p.add_argument("-q", "--quiet", action="store_true")
@@ -534,7 +578,7 @@ def main(argv=None):
     out = a.output
     if not out:
         stem, ext = os.path.splitext(a.input)
-        out = f"{stem}_noground{ext}"
+        out = f"{stem}_{'classified' if a.classify else 'noground'}{ext}"
 
     t0 = time.time()
     if verbose:
@@ -551,9 +595,19 @@ def main(argv=None):
         print(f"  {len(cloud):,} points")
         print("Classifying ground  (" + ", ".join(f"{k}={v}" for k, v in params.items()) + ")")
 
-    labels, hag, dtm, (x0, y0) = classify_ground(
-        xyz, init_dist=a.init_dist, max_dist=a.max_dist, low_noise=a.low_noise,
+    noise = np.zeros(len(xyz), bool)
+    if a.denoise:
+        noise = find_noise(xyz, a.noise_k, a.noise_std, verbose)
+    clean = ~noise
+    labels_c, hag_c, dtm, (x0, y0) = classify_ground(
+        xyz[clean], init_dist=a.init_dist, max_dist=a.max_dist, low_noise=a.low_noise,
         verbose=verbose, **params)
+    labels = np.full(len(xyz), LOW_NOISE, dtype=np.uint8)   # noise -> class 7
+    labels[clean] = labels_c
+    hag = np.empty(len(xyz))
+    hag[clean] = hag_c
+    if noise.any():
+        hag[noise] = height_above(dtm, x0, y0, params["cell"], xyz[noise])
 
     n = len(labels)
     n_g = int((labels == GROUND).sum())
@@ -567,30 +621,45 @@ def main(argv=None):
     def extra(mask):
         return {"HeightAboveGround": hag[mask]} if a.hag else None
 
-    write_cloud(cloud.subset(keep), out, extra(keep))
-    if a.ground_out:
-        g = labels == GROUND
-        write_cloud(cloud.subset(g), a.ground_out, extra(g))
-    if a.classified_out:
-        all_mask = np.ones(n, bool)
+    def classes():
         cls = cloud.cols.get("classification")
         cls = np.ones(n, np.uint8) if cls is None else np.asarray(cls).astype(np.uint8).copy()
         cls[(labels == NONGROUND) & ((cls == 2) | (cls == 0) | (cls == 7))] = 1
         cls[labels == GROUND] = 2
         cls[labels == LOW_NOISE] = 7
-        write_cloud(cloud.subset(all_mask), a.classified_out, extra(all_mask), cls)
+        return cls
+
+    all_mask = np.ones(n, bool)
+    if a.classify:   # every point kept, ground marked as class 2
+        write_cloud(cloud.subset(all_mask), out, extra(all_mask), classes())
+        if a.noground_out:  # ... and a second file without the ground
+            write_cloud(cloud.subset(keep), a.noground_out, extra(keep))
+    else:            # only the non-ground points are saved
+        write_cloud(cloud.subset(keep), out, extra(keep))
+    if a.ground_out:
+        g = labels == GROUND
+        write_cloud(cloud.subset(g), a.ground_out, extra(g))
+    if a.classified_out and not a.classify:
+        write_cloud(cloud.subset(all_mask), a.classified_out, extra(all_mask), classes())
     if a.dtm_out:
         write_ascii_grid(a.dtm_out, dtm, x0, y0, params["cell"])
 
     if verbose:
         pct = lambda k: 100.0 * k / max(n, 1)
         print("\nResult")
-        print(f"  ground (removed)   {n_g:>12,}  ({pct(n_g):5.1f} %)")
-        print(f"  low noise          {n_low:>12,}  ({pct(n_low):5.1f} %)"
-              + ("  kept" if a.keep_low_noise else "  removed"))
-        print(f"  non-ground (kept)  {n_ng:>12,}  ({pct(n_ng):5.1f} %)")
+        if a.classify:
+            print(f"  ground      class 2  {n_g:>12,}  ({pct(n_g):5.1f} %)")
+            print(f"  noise       class 7  {n_low:>12,}  ({pct(n_low):5.1f} %)")
+            print(f"  other points         {n_ng:>12,}  ({pct(n_ng):5.1f} %)")
+            print("  (all points kept)")
+        else:
+            print(f"  ground (removed)   {n_g:>12,}  ({pct(n_g):5.1f} %)")
+            print(f"  noise              {n_low:>12,}  ({pct(n_low):5.1f} %)"
+                  + ("  kept" if a.keep_low_noise else "  removed"))
+            print(f"  non-ground (kept)  {n_ng:>12,}  ({pct(n_ng):5.1f} %)")
         print(f"\nSaved {out}")
-        for f in (a.ground_out, a.classified_out, a.dtm_out):
+        for f in (a.noground_out if a.classify else None, a.ground_out,
+                  None if a.classify else a.classified_out, a.dtm_out):
             if f:
                 print(f"Saved {f}")
         print(f"Done in {time.time() - t0:.1f} s")

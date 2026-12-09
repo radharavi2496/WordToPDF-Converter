@@ -2,7 +2,9 @@
 """
 Ground Remover - desktop window for ground_remover.py
 
-Pick a LAS or LAZ point cloud, choose the scan type, press Run. The result is
+Pick a LAS or LAZ point cloud, choose Classify + remove (both files), Classify
+ground (keep every point, ground = class 2) or Remove ground (keep only
+non-ground points), press Run. The result is
 saved in the same format as the input (LAS -> LAS, LAZ -> LAZ), keeping the
 point format, coordinate system and all attributes, so it opens directly in
 Agisoft Metashape and other LAS tools. Needs ground_remover.py in the same folder. Start it with the launcher for your system, or:
@@ -43,10 +45,12 @@ PARAMS = [  # (key, label, help)
     ("slope", "Terrain slope", "Rise/run; raise for hilly ground"),
     ("ground_thresh", "Ground threshold", "Height above terrain still counted as ground"),
 ]
-ADVANCED = [
-    ("init_dist", "First-step height", 0.15, "Height threshold of the smallest window"),
-    ("max_dist", "Max step height", 2.5, "Cap on the height threshold; raise for steep terrain"),
-    ("low_noise", "Low-noise depth", 0.5, "Points this far below the terrain are noise"),
+ADVANCED = [  # (key, label, default, help, unit)
+    ("init_dist", "First-step height", 0.15, "Height threshold of the smallest window", "m"),
+    ("max_dist", "Max step height", 2.5, "Cap on the height threshold; raise for steep terrain", "m"),
+    ("low_noise", "Low-noise depth", 0.5, "Points this far below the terrain are noise", "m"),
+    ("noise_k", "Noise neighbours", 8, "Neighbours compared by the noise filter", ""),
+    ("noise_std", "Noise strictness", 2.5, "Lower = removes more points as noise", ""),
 ]
 
 
@@ -92,9 +96,27 @@ class App(tk.Tk):
         ttk.Label(files, text="Input LAS / LAZ").grid(row=0, column=0, sticky="w", padx=(0, 8))
         ttk.Entry(files, textvariable=self.in_var).grid(row=0, column=1, sticky="ew")
         ttk.Button(files, text="Browse...", command=self.pick_input).grid(row=0, column=2, padx=(6, 0))
-        ttk.Label(files, text="Output (no ground)").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
+        ttk.Label(files, text="Output file").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
         ttk.Entry(files, textvariable=self.out_var).grid(row=1, column=1, sticky="ew", pady=(6, 0))
         ttk.Button(files, text="Save as...", command=self.pick_output).grid(row=1, column=2, padx=(6, 0), pady=(6, 0))
+        ttk.Label(files, text="Result").grid(row=2, column=0, sticky="nw", padx=(0, 8), pady=(8, 0))
+        self.mode = tk.StringVar(value="both")
+        modes = ttk.Frame(files)
+        modes.grid(row=2, column=1, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Radiobutton(modes, text="Classify + remove  - two files: _classified (all points) and _noground",
+                        variable=self.mode, value="both",
+                        command=self.mode_changed).pack(anchor="w")
+        ttk.Radiobutton(modes, text="Classify ground  - keep all points, ground = class 2",
+                        variable=self.mode, value="classify",
+                        command=self.mode_changed).pack(anchor="w")
+        ttk.Radiobutton(modes, text="Remove ground  - save only the non-ground points",
+                        variable=self.mode, value="remove",
+                        command=self.mode_changed).pack(anchor="w")
+        self.denoise = tk.BooleanVar(value=True)
+        ttk.Checkbutton(modes, variable=self.denoise,
+                        text="Remove noise  - isolated points (birds, air points, specks) "
+                             "and points below the ground; class 7 when classifying"
+                        ).pack(anchor="w", pady=(6, 0))
 
         # ---- settings ----------------------------------------------------
         sets = ttk.LabelFrame(outer, text="Settings", padding=8)
@@ -122,12 +144,12 @@ class App(tk.Tk):
                         command=self.toggle_advanced).grid(row=10, column=0, sticky="w", pady=(6, 0))
         self.adv = ttk.Frame(sets)
         self.adv.columnconfigure(3, weight=1)
-        for i, (key, label, default, hint) in enumerate(ADVANCED):
+        for i, (key, label, default, hint, unit) in enumerate(ADVANCED):
             ttk.Label(self.adv, text=label).grid(row=i, column=0, sticky="w")
             v = tk.StringVar(value=str(default))
             ttk.Spinbox(self.adv, textvariable=v, from_=0.0, to=100.0, increment=0.05,
                         width=9).grid(row=i, column=1, sticky="w", padx=(8, 4), pady=2)
-            ttk.Label(self.adv, text="m").grid(row=i, column=2, sticky="w")
+            ttk.Label(self.adv, text=unit).grid(row=i, column=2, sticky="w")
             ttk.Label(self.adv, text=hint, foreground="#666").grid(row=i, column=3, sticky="w", padx=(10, 0))
             self.vars[key] = v
         self.apply_preset()
@@ -138,20 +160,22 @@ class App(tk.Tk):
         self.opt = {k: tk.BooleanVar(value=d) for k, d in
                     [("ground", False), ("classified", False), ("dtm", False),
                      ("hag", False), ("keep_low", False)]}
-        checks = [("ground", "Removed ground points  (_ground)"),
+        checks = [("ground", "Ground points only  (_ground)"),
                   ("classified", "All points, ground = class 2  (_classified)"),
                   ("dtm", "Terrain model grid  (_dtm.asc)"),
                   ("hag", "Height-above-ground value on each point"),
-                  ("keep_low", "Keep points below the ground (low noise)")]
+                  ("keep_low", "Keep noise points in the _noground file")]
+        self.checks = {}
         for i, (k, text) in enumerate(checks):
-            ttk.Checkbutton(ext, text=text, variable=self.opt[k]).grid(
-                row=i // 2, column=i % 2, sticky="w", padx=(0, 20), pady=1)
+            cbx = ttk.Checkbutton(ext, text=text, variable=self.opt[k])
+            cbx.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 20), pady=1)
+            self.checks[k] = cbx
 
         # ---- run + log ---------------------------------------------------
         bar = ttk.Frame(outer)
         bar.grid(row=3, column=0, sticky="ew", pady=(12, 6))
         bar.columnconfigure(1, weight=1)
-        self.run_btn = ttk.Button(bar, text="Remove ground", style="Run.TButton",
+        self.run_btn = ttk.Button(bar, text="Classify + remove", style="Run.TButton",
                                   command=self.run)
         self.run_btn.grid(row=0, column=0)
         self.progress = ttk.Progressbar(bar, mode="indeterminate")
@@ -172,9 +196,36 @@ class App(tk.Tk):
         self.status = tk.StringVar(value="Choose an input LAS / LAZ file to start.")
         ttk.Label(outer, textvariable=self.status).grid(row=5, column=0, sticky="w", pady=(6, 0))
 
+        self.mode_changed()
         self.after(100, self.poll)
 
     # ---- helpers ---------------------------------------------------------
+    def suffix(self):
+        return "_noground" if self.mode.get() == "remove" else "_classified"
+
+    def default_output(self, src):
+        stem, ext = os.path.splitext(src)
+        return f"{stem}{self.suffix()}{ext}"
+
+    def mode_changed(self):
+        mode = self.mode.get()
+        classify = mode in ("classify", "both")
+        self.run_btn.configure(text={"both": "Classify + remove", "classify": "Classify ground",
+                                     "remove": "Remove ground"}[mode])
+        # when classifying, the main output already holds every point with its class
+        # (noise = class 7); "keep noise" only matters when a _noground file is written
+        for k, off in (("classified", classify), ("keep_low", mode == "classify")):
+            if off:
+                self.opt[k].set(False)
+            self.checks[k].configure(state="disabled" if off else "normal")
+        src, out = self.in_var.get().strip(), self.out_var.get().strip()
+        if src and out:
+            stem, ext = os.path.splitext(out)
+            for sfx in ("_classified", "_noground"):
+                if stem.endswith(sfx):
+                    self.out_var.set(stem[: -len(sfx)] + self.suffix() + ext)
+                    break
+
     def apply_preset(self):
         p = self.gr.PRESETS[SCAN_TYPES[self.scan_var.get()]]
         for key, _, _ in PARAMS:
@@ -191,9 +242,8 @@ class App(tk.Tk):
                                        filetypes=CLOUD_TYPES)
         if f:
             self.in_var.set(f)
-            stem, ext = os.path.splitext(f)
-            self.out_var.set(f"{stem}_noground{ext}")
-            self.status.set("Ready - press Remove ground.")
+            self.out_var.set(self.default_output(f))
+            self.status.set(f"Ready - press {self.run_btn.cget('text')}.")
 
     def pick_output(self):
         src = self.in_var.get().strip()
@@ -204,7 +254,7 @@ class App(tk.Tk):
         ext = os.path.splitext(src)[1].lower()
         cur = self.out_var.get() or src
         f = filedialog.asksaveasfilename(
-            title=f"Save the cloud without ground as {ext[1:].upper()}",
+            title=f"Save the result as {ext[1:].upper()}",
             defaultextension=ext, initialdir=os.path.dirname(cur) or None,
             initialfile=os.path.basename(cur),
             filetypes=[(f"{ext[1:].upper()} point cloud", f"*{ext}")])
@@ -227,30 +277,39 @@ class App(tk.Tk):
             raise ValueError("The input must be a .las or .laz file.")
         out = self.out_var.get().strip()
         if not out:
-            stem, e = os.path.splitext(src)
-            out = f"{stem}_noground{e}"
+            out = self.default_output(src)
         out = same_format(out, src)           # LAS -> LAS, LAZ -> LAZ
         self.out_var.set(out)
         if os.path.abspath(out) == os.path.abspath(src):
             raise ValueError("The output must be a different file from the input.")
         args = [src, "-o", out]
+        if self.mode.get() in ("classify", "both"):
+            args.append("--classify")
         for key, flag in [("cell", "--cell"), ("max_window", "--max-window"),
                           ("slope", "--slope"), ("ground_thresh", "--ground-thresh"),
                           ("init_dist", "--init-dist"), ("max_dist", "--max-dist"),
-                          ("low_noise", "--low-noise")]:
+                          ("low_noise", "--low-noise"), ("noise_k", "--noise-k"),
+                          ("noise_std", "--noise-std")]:
             txt = self.vars[key].get().strip().replace(",", ".")
             try:
                 val = float(txt)
             except ValueError:
                 raise ValueError(f"'{txt}' is not a number.")
-            if val < 0 or (key == "cell" and val == 0):
+            if val < 0 or (key in ("cell", "noise_k", "noise_std") and val == 0):
                 raise ValueError(f"{flag[2:]} must be positive.")
-            args += [flag, repr(val)]
+            args += [flag, str(max(1, int(round(val)))) if key == "noise_k" else repr(val)]
+        if self.denoise.get():
+            args.append("--denoise")
         stem, e = os.path.splitext(out)
-        base = stem[:-9] if stem.endswith("_noground") else stem
+        base = stem
+        for sfx in ("_classified", "_noground"):
+            if base.endswith(sfx):
+                base = base[: -len(sfx)]
         if self.opt["ground"].get():
             args += ["--ground-out", f"{base}_ground{e}"]
-        if self.opt["classified"].get():
+        if self.mode.get() == "both":
+            args += ["--noground-out", f"{base}_noground{e}"]
+        if self.opt["classified"].get() and self.mode.get() == "remove":
             args += ["--classified-out", f"{base}_classified{e}"]
         if self.opt["dtm"].get():
             args += ["--dtm-out", f"{base}_dtm.asc"]
@@ -271,6 +330,9 @@ class App(tk.Tk):
             return
         self.running = True
         self.last_output = out
+        self.saved_text = os.path.basename(out)
+        if "--noground-out" in args:
+            self.saved_text += " and " + os.path.basename(args[args.index("--noground-out") + 1])
         self.run_btn.configure(state="disabled")
         self.open_btn.configure(state="disabled")
         self.progress.start(12)
@@ -315,7 +377,7 @@ class App(tk.Tk):
         self.progress.stop()
         self.run_btn.configure(state="normal")
         if ok:
-            self.status.set(f"Done - saved {os.path.basename(self.last_output)}")
+            self.status.set(f"Done - saved {self.saved_text}")
             self.open_btn.configure(state="normal")
         else:
             self.write_log(f"\nERROR: {msg}\n")
@@ -371,10 +433,9 @@ def main():
     if (len(sys.argv) > 1 and os.path.isfile(sys.argv[1])
             and os.path.splitext(sys.argv[1])[1].lower() in LAS_EXT):
         src = os.path.abspath(sys.argv[1])
-        stem, ext = os.path.splitext(src)
         app.in_var.set(src)
-        app.out_var.set(f"{stem}_noground{ext}")
-        app.status.set("Ready - press Remove ground.")
+        app.out_var.set(app.default_output(src))
+        app.status.set(f"Ready - press {app.run_btn.cget('text')}.")
     icon = os.path.join(HERE, "ground_remover.ico")
     if sys.platform.startswith("win") and os.path.isfile(icon):
         try:

@@ -53,6 +53,10 @@ for _ in range(25):
 m = 2000
 x, y = rng.uniform(0, 200, m), 100 + rng.uniform(0, 0.3, m)
 pts.append(np.c_[x, y, terrain(x, y) + 0.3]); truth.append(np.zeros(m))
+# air noise: birds / stray returns 20-80 m up, and isolated specks
+m = 200
+x, y = rng.uniform(0, 200, m), rng.uniform(0, 200, m)
+pts.append(np.c_[x, y, terrain(x, y) + rng.uniform(20, 80, m)]); truth.append(np.full(m, 2))
 # low noise (multipath) points
 m = 300
 x, y = rng.uniform(0, 200, m), rng.uniform(0, 200, m)
@@ -90,7 +94,7 @@ def run(*args):
 print(run(os.path.join(OUT, "scene.laz"), "-o", os.path.join(OUT, "objects.laz"),
           "--ground-out", os.path.join(OUT, "ground.laz"),
           "--classified-out", os.path.join(OUT, "classified.laz"),
-          "--dtm-out", os.path.join(OUT, "dtm.asc"), "--hag"))
+          "--dtm-out", os.path.join(OUT, "dtm.asc"), "--hag", "--denoise"))
 
 c = laspy.read(os.path.join(OUT, "classified.laz"))
 t, cls = np.asarray(c.point_source_id), np.asarray(c.classification)
@@ -98,7 +102,8 @@ pred_ground = cls == 2
 print("Accuracy against truth")
 print(f"  true ground removed        {100*np.mean(pred_ground[t==1]):6.2f} %")
 print(f"  objects kept (not removed) {100*np.mean(~pred_ground[t==0]):6.2f} %")
-print(f"  low noise flagged          {100*np.mean(cls[t==2]==7):6.2f} %")
+print(f"  noise flagged (class 7)    {100*np.mean(cls[t==2]==7):6.2f} %   (below ground + in the air)")
+print(f"  real points called noise   {100*np.mean(cls[t!=2]==7):6.2f} %")
 obj = laspy.read(os.path.join(OUT, "objects.laz"))
 print(f"  objects.laz: {len(obj.points):,} pts, dims kept: intensity={('intensity' in obj.point_format.dimension_names)}, "
       f"HAG range {float(np.min(obj.HeightAboveGround)):.2f}..{float(np.max(obj.HeightAboveGround)):.2f}")
