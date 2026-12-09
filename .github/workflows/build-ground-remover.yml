@@ -1,0 +1,85 @@
+name: Build Ground Remover
+
+# Runs when anything in ground-remover/ changes on the ground-remover branch or
+# on main (and on demand from the Actions tab). Publishes GroundRemover.exe to
+# the fixed "ground-remover" release, so this link always gives the newest build
+# without touching the Word -> PDF release:
+#   https://github.com/<owner>/<repo>/releases/download/ground-remover/GroundRemover.exe
+
+on:
+  push:
+    branches: [main, ground-remover]
+    paths:
+      - "ground-remover/**"
+      - "!ground-remover/README.md"
+      - ".github/workflows/build-ground-remover.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create releases
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: ground-remover
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller -r requirements.txt
+
+      - name: Test (synthetic scene, every format)
+        run: python test_synthetic.py
+
+      - name: Build GroundRemover.exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name GroundRemover --icon ground_remover.ico
+          --add-data "ground_remover.ico;."
+          --hidden-import ground_remover
+          --collect-submodules laspy --collect-all lazrs
+          ground_remover_gui.py
+
+      - name: Check the exe starts
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\GroundRemover.exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited -and $p.ExitCode -ne 0) { throw "GroundRemover.exe exited with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Upload build files
+        uses: actions/upload-artifact@v4
+        with:
+          name: GroundRemover-Windows-${{ github.run_number }}
+          path: ground-remover/dist/GroundRemover.exe
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          **Download and run ``GroundRemover.exe``**. Python is not needed.
+
+          Removes the ground from LAS / LAZ point clouds and saves the rest in the
+          same format (LAS -> LAS, LAZ -> LAZ), ready for Agisoft Metashape.
+          Built from ``${{ github.ref_name }}`` at ${{ github.sha }}.
+          "@
+          # Replace the previous build so the download link always points at the newest one.
+          gh release delete ground-remover --cleanup-tag --yes 2>$null
+          $global:LASTEXITCODE = 0
+          gh release create ground-remover dist/GroundRemover.exe `
+            --title "Ground Remover (build ${{ github.run_number }})" `
+            --notes $notes --target "${{ github.sha }}" --latest=false
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed" }

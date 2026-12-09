@@ -13,6 +13,8 @@ on:
       - "README.txt"
       - "pdf-to-word/**"
       - ".github/workflows/build-pdf-to-word.yml"
+      - "ground-remover/**"
+      - ".github/workflows/build-ground-remover.yml"
   workflow_dispatch:
 
 permissions:

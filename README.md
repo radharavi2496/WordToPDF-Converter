@@ -39,3 +39,8 @@ To run straight from source: `RUN_WITHOUT_INSTALLING.bat` or `python word_to_pdf
 Need to go the other way? The **[PDF to Word Converter](pdf-to-word/README.md)** turns PDFs
 back into editable Word files, also in bulk, with its own one-click installer:
 **[Download PDFToWord_Setup.exe](https://github.com/radharavi2496/WordToPDF-Converter/releases/download/pdf-to-word/PDFToWord_Setup.exe)**
+
+## Also in this repo: Ground Remover (point clouds)
+The **[Ground Remover](ground-remover/README.md)** removes the ground from LAS / LAZ
+point clouds and saves the rest in the same format, ready for Agisoft Metashape.
+**[Download GroundRemover.exe](https://github.com/radharavi2496/WordToPDF-Converter/releases/download/ground-remover/GroundRemover.exe)**
